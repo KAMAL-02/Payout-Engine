@@ -1,0 +1,62 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.pyc
+*.pdb
+*.so
+
+# Virtual environments
+venv/
+.venv/
+backend/venv/
+backend/.venv/
+Backend/venv/
+Backend/.venv/
+
+# Environment files
+.env
+*.env
+backend/.env
+Backend/.env
+
+# Django
+*.log
+local_settings.py
+db.sqlite3
+db.sqlite3-journal
+media/
+staticfiles/
+
+# Django migrations cache / test artifacts
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+.pyre/
+.mypy_cache/
+.ruff_cache/
+
+# Node / frontend
+node_modules/
+dist/
+build/
+frontend/node_modules/
+frontend/dist/
+Frontend/node_modules/
+Frontend/dist/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Docker / local data overrides
+*.pid
+*.seed
+
+# Misc
+*.swp
+*.swo
