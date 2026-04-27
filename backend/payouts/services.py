@@ -1,5 +1,6 @@
 import hashlib
 import json
+import random
 from datetime import timedelta
 from uuid import UUID
 
@@ -18,6 +19,7 @@ from payouts.models import (
     Payout,
     PayoutStatus,
 )
+from payouts.payout_transition import transition_payout_status
 
 
 def get_merchant_balance_summary(merchant_id: int) -> dict:
@@ -232,6 +234,126 @@ def _build_payout_response_body(payout: Payout) -> dict:
     }
 
 
+def simulate_payout_outcome() -> str:
+    roll = random.randint(1, 100)
+    if roll <= 70:
+        return PayoutStatus.COMPLETED
+    if roll <= 90:
+        return PayoutStatus.FAILED
+    return "hanging"
+
+
+def get_pending_payout_ids(limit: int = 100) -> list[int]:
+    return list(
+        Payout.objects.filter(status=PayoutStatus.PENDING)
+        .order_by("created_at")
+        .values_list("id", flat=True)[:limit]
+    )
+
+
+def payout_processing_on_commit(payout_id: int) -> None:
+    from payouts.tasks import process_payout_task
+
+    transaction.on_commit(lambda: process_payout_task.delay(payout_id))
+
+
+@transaction.atomic
+def finalize_completed_payout(payout: Payout) -> Payout:
+    LedgerEntry.objects.create(
+        merchant=payout.merchant,
+        payout=payout,
+        entry_type=LedgerEntryType.DEBIT,
+        amount_paise=payout.amount_paise,
+    )
+    transition_payout_status(payout, PayoutStatus.COMPLETED)
+    payout.refresh_from_db()
+    return payout
+
+
+@transaction.atomic
+def finalize_failed_payout(payout: Payout, failure_reason: str = "Simulated settlement failure.") -> Payout:
+    LedgerEntry.objects.create(
+        merchant=payout.merchant,
+        payout=payout,
+        entry_type=LedgerEntryType.RELEASE,
+        amount_paise=payout.amount_paise,
+    )
+    transition_payout_status(payout, PayoutStatus.FAILED, failure_reason=failure_reason)
+    payout.refresh_from_db()
+    return payout
+
+
+@transaction.atomic
+def process_payout_by_id(payout_id: int) -> dict:
+    payout = (
+        Payout.objects.select_for_update()
+        .select_related("merchant", "bank_account")
+        .filter(pk=payout_id)
+        .first()
+    )
+
+    if not payout:
+        return {
+            "state": "not_found",
+            "detail": f"Payout with id {payout_id} was not found.",
+        }
+
+    if payout.status == PayoutStatus.COMPLETED:
+        return {
+            "state": "already_completed",
+            "payout_id": payout.id,
+            "status": payout.status,
+        }
+
+    if payout.status == PayoutStatus.FAILED:
+        return {
+            "state": "already_failed",
+            "payout_id": payout.id,
+            "status": payout.status,
+        }
+
+    if payout.status == PayoutStatus.PROCESSING:
+        return {
+            "state": "already_processing",
+            "payout_id": payout.id,
+            "status": payout.status,
+            "attempts_count": payout.attempts_count,
+        }
+
+    if payout.status == PayoutStatus.PENDING:
+        payout.attempts_count += 1
+        payout.save(update_fields=["attempts_count", "updated_at"])
+        transition_payout_status(payout, PayoutStatus.PROCESSING)
+        payout.refresh_from_db()
+
+    outcome = simulate_payout_outcome()
+
+    if outcome == "hanging":
+        return {
+            "state": "hanging",
+            "payout_id": payout.id,
+            "status": payout.status,
+            "attempts_count": payout.attempts_count,
+        }
+
+    if outcome == PayoutStatus.COMPLETED:
+        payout = finalize_completed_payout(payout)
+        return {
+            "state": "processed",
+            "payout_id": payout.id,
+            "status": payout.status,
+            "attempts_count": payout.attempts_count,
+        }
+
+    payout = finalize_failed_payout(payout)
+    return {
+        "state": "processed",
+        "payout_id": payout.id,
+        "status": payout.status,
+        "attempts_count": payout.attempts_count,
+    }
+
+
 @transaction.atomic
 def create_payout_request(
     merchant: Merchant,
@@ -341,6 +463,8 @@ def create_payout_request(
         response_body=response_body,
         payout=payout,
     )
+
+    payout_processing_on_commit(payout.id)
 
     return {
         "state": "created",
