@@ -9,6 +9,7 @@ from payouts.serializers import (
     LedgerEntrySerializer,
     MerchantSummarySerializer,
     PayoutCreateRequestSerializer,
+    PayoutListItemSerializer,
 )
 from payouts.services import create_payout_request, get_merchant_balance_summary
 
@@ -54,3 +55,16 @@ class PayoutCreateView(APIView):
             idempotency_key=parsed_idempotency_key,
         )
         return Response(result["response_body"], status=result["status_code"])
+
+
+class MerchantPayoutListView(APIView):
+    def get(self, request, merchant_id):
+        merchant = get_object_or_404(Merchant, pk=merchant_id)
+        payouts = merchant.payouts.select_related("bank_account").all()
+
+        response_data = {
+            "merchant": MerchantSummarySerializer(merchant).data,
+            "count": payouts.count(),
+            "results": PayoutListItemSerializer(payouts, many=True).data,
+        }
+        return Response(response_data)
