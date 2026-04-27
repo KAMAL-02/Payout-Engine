@@ -124,3 +124,9 @@ CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = TIME_ZONE
+CELERY_BEAT_SCHEDULE = {
+    "dispatch-pending-and-retryable-payouts": {
+        "task": "payouts.tasks.dispatch_pending_payouts_task",
+        "schedule": 10.0,
+    }
+}

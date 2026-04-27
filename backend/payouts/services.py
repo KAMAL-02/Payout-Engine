@@ -22,6 +22,16 @@ from payouts.models import (
 from payouts.payout_transition import transition_payout_status
 
 
+PROCESSING_STUCK_SECONDS = 30
+MAX_PAYOUT_ATTEMPTS = 3
+RETRY_BASE_SECONDS = 30
+
+
+def _calculate_retry_delay_seconds(attempts_count: int) -> int:
+    safe_attempt_number = max(attempts_count, 1)
+    return RETRY_BASE_SECONDS * (2 ** (safe_attempt_number - 1))
+
+
 def get_merchant_balance_summary(merchant_id: int) -> dict:
     ledger_totals = LedgerEntry.objects.filter(merchant_id=merchant_id).aggregate(
         total_credits=Coalesce(
@@ -251,6 +261,20 @@ def get_pending_payout_ids(limit: int = 100) -> list[int]:
     )
 
 
+def get_retryable_processing_payout_ids(limit: int = 100) -> list[int]:
+    now = timezone.now()
+    stuck_threshold = now - timedelta(seconds=PROCESSING_STUCK_SECONDS)
+    return list(
+        Payout.objects.filter(status=PayoutStatus.PROCESSING)
+        .filter(
+            Q(next_retry_at__isnull=False, next_retry_at__lte=now)
+            | Q(next_retry_at__isnull=True, processing_started_at__lte=stuck_threshold)
+        )
+        .order_by("last_attempt_at", "created_at")
+        .values_list("id", flat=True)[:limit]
+    )
+
+
 def payout_processing_on_commit(payout_id: int) -> None:
     from payouts.tasks import process_payout_task
 
@@ -312,28 +336,63 @@ def process_payout_by_id(payout_id: int) -> dict:
             "status": payout.status,
         }
 
+    now = timezone.now()
+
     if payout.status == PayoutStatus.PROCESSING:
-        return {
-            "state": "already_processing",
-            "payout_id": payout.id,
-            "status": payout.status,
-            "attempts_count": payout.attempts_count,
-        }
+        retry_due = False
+        if payout.next_retry_at:
+            retry_due = payout.next_retry_at <= now
+        elif payout.processing_started_at:
+            retry_due = payout.processing_started_at <= now - timedelta(seconds=PROCESSING_STUCK_SECONDS)
+
+        if not retry_due:
+            return {
+                "state": "already_processing",
+                "payout_id": payout.id,
+                "status": payout.status,
+                "attempts_count": payout.attempts_count,
+                "next_retry_at": payout.next_retry_at.isoformat() if payout.next_retry_at else None,
+            }
 
     if payout.status == PayoutStatus.PENDING:
-        payout.attempts_count += 1
-        payout.save(update_fields=["attempts_count", "updated_at"])
+        payout.attempts_count = 1
+        payout.last_attempt_at = now
+        payout.next_retry_at = None
+        payout.save(update_fields=["attempts_count", "last_attempt_at", "next_retry_at", "updated_at"])
         transition_payout_status(payout, PayoutStatus.PROCESSING)
         payout.refresh_from_db()
+
+    elif payout.status == PayoutStatus.PROCESSING:
+        if payout.attempts_count >= MAX_PAYOUT_ATTEMPTS:
+            payout = finalize_failed_payout(
+                payout,
+                failure_reason="Payout failed after maximum retry attempts.",
+            )
+            return {
+                "state": "max_attempts_reached",
+                "payout_id": payout.id,
+                "status": payout.status,
+                "attempts_count": payout.attempts_count,
+            }
+
+        payout.attempts_count += 1
+        payout.last_attempt_at = now
+        payout.next_retry_at = None
+        payout.save(update_fields=["attempts_count", "last_attempt_at", "next_retry_at", "updated_at"])
 
     outcome = simulate_payout_outcome()
 
     if outcome == "hanging":
+        retry_delay_seconds = _calculate_retry_delay_seconds(payout.attempts_count)
+        payout.next_retry_at = now + timedelta(seconds=retry_delay_seconds)
+        payout.save(update_fields=["next_retry_at", "updated_at"])
         return {
             "state": "hanging",
             "payout_id": payout.id,
             "status": payout.status,
             "attempts_count": payout.attempts_count,
+            "next_retry_at": payout.next_retry_at.isoformat(),
+            "retry_delay_seconds": retry_delay_seconds,
         }
 
     if outcome == PayoutStatus.COMPLETED:
