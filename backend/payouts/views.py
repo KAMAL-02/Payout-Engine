@@ -8,10 +8,21 @@ from payouts.models import Merchant
 from payouts.serializers import (
     LedgerEntrySerializer,
     MerchantSummarySerializer,
+    MerchantWithBankAccountsSerializer,
     PayoutCreateRequestSerializer,
     PayoutListItemSerializer,
 )
 from payouts.services import create_payout_request, get_merchant_balance_summary
+
+
+class MerchantListView(APIView):
+    def get(self, request):
+        merchants = Merchant.objects.filter(is_active=True).prefetch_related("bank_accounts")
+        response_data = {
+            "count": merchants.count(),
+            "results": MerchantWithBankAccountsSerializer(merchants, many=True).data,
+        }
+        return Response(response_data)
 
 
 class MerchantBalanceView(APIView):
