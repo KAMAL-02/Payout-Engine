@@ -211,6 +211,9 @@ http://localhost:5173/
 
 ## System Design Summary
 
+<img width="1007" height="621" alt="image" src="https://github.com/user-attachments/assets/82df3adf-6c1f-4cb3-8e5e-bc6650a3e5bc" />
+
+
 ### Ledger model
 All money is stored in **paise** as integers.
 
@@ -222,6 +225,8 @@ Ledger entry types:
 - `release` → held funds returned on payout failure
 
 ### Balance rules
+<img width="750" height="369" alt="image" src="https://github.com/user-attachments/assets/aa4ba162-e067-4659-8c38-15d7545be182" />
+
 Displayed balance is derived from ledger data:
 
 - `total_credits = sum(credit)`
